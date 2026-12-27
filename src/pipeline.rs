@@ -18,7 +18,6 @@
 
 use std::time::Instant;
 
-use crate::calibration::Calibration;
 use crate::color::{LUMA, Mat3, clip_preserve_hue};
 use crate::config::Config;
 use crate::sampling::ZoneMap;
@@ -349,6 +348,7 @@ pub fn srgb8_linear(c: [u8; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calibration::Calibration;
     use crate::config::{ColorConfig, SmoothingConfig};
     use crate::sampling::{Direction, LayoutConfig, StartCorner};
 

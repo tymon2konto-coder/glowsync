@@ -19,14 +19,18 @@ path = "src/bin/probe.rs"
 
 [dependencies]
 anyhow = "1.0.105"
+arc-swap = "1.9.5"
 clap = { version = "4.6.10", features = ["derive"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard", "links", "accesskit", "system_fonts"] }
 hidapi = "2.6.7"
+muda = "0.22.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
 tracing = "0.1.45"
-tracing-subscriber = "0.3.24"
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Devices_Display", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D_Fxc"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tray-icon = "0.29.0"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Devices_Display", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D_Fxc", "Win32_System_Performance"] }
 
 [profile.release]
 opt-level = 3
