@@ -67,6 +67,14 @@ or pass `--config <path>`. The tray icon (bottom right) has *Show*, *Screen
 sync*, *Turn LEDs off* and *Quit*. Quitting always sends a black frame, so the
 strip does not stay on the last colour.
 
+By default (**App** tab):
+* the close button hides GlowSync to the tray and the app keeps running; quit
+  from the tray menu;
+* GlowSync starts with Windows, hidden in the tray. This is a per-user entry
+  (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `GlowSync`,
+  command `"<path>\glowsync.exe" --minimized`). No admin rights are needed.
+  Run GlowSync from its new folder after you move the executable.
+
 Command line options:
 
 | Option | Effect |
@@ -75,6 +83,7 @@ Command line options:
 | `--headless --seconds N` | No window: screen sync for N seconds and print live statistics (0 = until Ctrl+C) |
 | `--solid R,G,B` | With `--headless`: hold one static colour (calibrated, smoothed) |
 | `--test-pattern` | With `--headless`: show the LED layout test pattern |
+| `--minimized` | Windowed mode: start hidden in the tray (used by the Windows startup entry) |
 | `--off` | Send a black frame and exit |
 
 ## First setup: LED layout (needed once)
@@ -126,11 +135,14 @@ LED light with the same XYZ. White balance gains reset to 1.
 | Brightness | 1.00 | Linear-light scale, 0..1. The controller register stays at 255. |
 | Saturation | 1.00 | Around luminance in linear light; 0 = grey, 2 = strong. |
 | Black level cut | 0.000 | Linear light below this becomes black (hides dark noise). |
+| Ignore bright details | 0.10 | Fraction of the brightest pixels in each zone that is ignored (0..0.5). Small bright objects (cursor, icon, subtitle) then do not take over the zone. |
+| Blend with neighbours | 0.25 | Share of each LED's colour that comes from its two neighbours (0..0.8). 0 = each LED keeps its own zone colour. Softens sharp colour edges along the strip. |
+| Near-black cutoff | 0.009 | Zones whose brightest channel is below this (linear light) fade smoothly to off. Stops a near-black screen from making the LEDs glow faintly; dark scenes brighter than this are unchanged. 0 = off. |
 | LED gamma | 2.20 | Drive = light^(1/gamma). Higher brightens mid-tones. |
-| Attack | 15 ms | Time constant toward a brighter colour. |
-| Release | 90 ms | Time constant toward a darker colour (fades gently). |
-| Scene-cut snap | 0.40 | A per-LED jump above this (linear) skips smoothing. |
-| Deadband | 2 | Do not resend a frame until some LED changes by more than this many 8-bit steps. |
+| Attack | 60 ms | Time constant toward a brighter colour (in LED output level). |
+| Release | 200 ms | Time constant toward a darker colour (fades gently). |
+| Scene-cut snap | 0.70 | A per-LED jump above this share of the current full white output skips smoothing. 1.00 = never snap, every change fades. |
+| Deadband | 0 | Do not resend a frame until some LED's un-dithered value changes by more than this many 8-bit steps. 0 = every visible change is sent. |
 | Dither | on | Error diffusion of 8-bit LED values; removes banding in dark gradients. |
 
 Set **Attack = 0** and **Release = 0** for no smoothing at all (hard cuts).

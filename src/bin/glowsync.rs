@@ -36,6 +36,9 @@ struct Cli {
     /// Show the LED layout test pattern instead of the screen (headless mode)
     #[arg(long)]
     test_pattern: bool,
+    /// Start hidden in the system tray (used by the Windows startup entry)
+    #[arg(long)]
+    minimized: bool,
 }
 
 fn main() -> Result<()> {
@@ -103,7 +106,7 @@ fn main() -> Result<()> {
     cfg.sanitize();
     cfg.save(&path).ok();
     let engine = Engine::start(cfg, path)?;
-    if let Err(e) = glowsync::ui::run(std::sync::Arc::clone(&engine)) {
+    if let Err(e) = glowsync::ui::run(std::sync::Arc::clone(&engine), cli.minimized) {
         anyhow::bail!("UI error: {e}");
     }
     engine.stop();

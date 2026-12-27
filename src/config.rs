@@ -21,6 +21,7 @@ pub struct Config {
     pub color: ColorConfig,
     pub smoothing: SmoothingConfig,
     pub calibration: Calibration,
+    pub app: AppConfig,
 }
 
 impl Default for Config {
@@ -32,6 +33,29 @@ impl Default for Config {
             color: ColorConfig::default(),
             smoothing: SmoothingConfig::default(),
             calibration: Calibration::default(),
+            app: AppConfig::default(),
+        }
+    }
+}
+
+/// Window and Windows-startup options.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    /// The close button hides GlowSync to the tray and it keeps running.
+    /// Quit from the tray menu. Off = the close button quits and turns the
+    /// LEDs off.
+    pub close_to_tray: bool,
+    /// Per-user Windows startup entry: start GlowSync hidden in the tray when
+    /// you sign in.
+    pub start_with_windows: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+            start_with_windows: true,
         }
     }
 }
@@ -99,6 +123,17 @@ pub struct ColorConfig {
     pub saturation: f32,
     /// Black level cut in linear light, 0..=0.2.
     pub black_level: f32,
+    /// Fraction of the brightest pixels in each LED zone that is ignored when
+    /// sampling, 0..=0.5. Keeps a small bright object (cursor, icon, subtitle)
+    /// from taking over the zone.
+    pub detail_reject: f32,
+    /// Share of each LED's colour that comes from its two neighbours, 0..=0.8.
+    /// 0 = every LED keeps its own zone colour; higher softens colour edges.
+    pub led_blend: f32,
+    /// Near-black toe in linear light, 0..=0.05. A zone whose brightest source
+    /// channel is below this fades smoothly to off (zero at a third of it), so
+    /// a black screen keeps the LEDs dark while dark scenes stay lit. 0 = off.
+    pub black_toe: f32,
 }
 
 impl Default for ColorConfig {
@@ -107,6 +142,9 @@ impl Default for ColorConfig {
             brightness: 1.0,
             saturation: 1.0,
             black_level: 0.0,
+            detail_reject: 0.10,
+            led_blend: 0.25,
+            black_toe: 0.009,
         }
     }
 }
@@ -119,9 +157,11 @@ pub struct SmoothingConfig {
     pub attack_ms: f32,
     /// Time constant toward a darker colour, milliseconds.
     pub release_ms: f32,
-    /// A per-LED jump larger than this (linear light, 0..1) snaps at once.
+    /// A per-LED jump larger than this share (0..1) of the current full-white
+    /// output drive snaps at once. 1.0 = never snap, every change fades.
     pub snap_delta: f32,
-    /// Do not resend a frame when no LED changes by more than this (8-bit steps).
+    /// Do not resend a frame when no LED's un-dithered value changes by more
+    /// than this (8-bit steps). Dither chatter alone never causes a resend.
     pub deadband: u8,
     /// Error-diffusion dithering of the 8-bit LED drive values (less banding).
     pub dither: bool,
@@ -130,10 +170,10 @@ pub struct SmoothingConfig {
 impl Default for SmoothingConfig {
     fn default() -> Self {
         Self {
-            attack_ms: 15.0,
-            release_ms: 90.0,
-            snap_delta: 0.40,
-            deadband: 2,
+            attack_ms: 60.0,
+            release_ms: 200.0,
+            snap_delta: 0.70,
+            deadband: 0,
             dither: true,
         }
     }
@@ -150,9 +190,12 @@ impl Config {
         self.color.brightness = clamp_or(self.color.brightness, 0.0, 1.0, 1.0);
         self.color.saturation = clamp_or(self.color.saturation, 0.0, 3.0, 1.0);
         self.color.black_level = clamp_or(self.color.black_level, 0.0, 0.2, 0.0);
-        self.smoothing.attack_ms = clamp_or(self.smoothing.attack_ms, 0.0, 1000.0, 15.0);
-        self.smoothing.release_ms = clamp_or(self.smoothing.release_ms, 0.0, 2000.0, 90.0);
-        self.smoothing.snap_delta = clamp_or(self.smoothing.snap_delta, 0.0, 2.0, 0.4);
+        self.color.detail_reject = clamp_or(self.color.detail_reject, 0.0, 0.5, 0.10);
+        self.color.led_blend = clamp_or(self.color.led_blend, 0.0, 0.8, 0.25);
+        self.color.black_toe = clamp_or(self.color.black_toe, 0.0, 0.05, 0.009);
+        self.smoothing.attack_ms = clamp_or(self.smoothing.attack_ms, 0.0, 1000.0, 60.0);
+        self.smoothing.release_ms = clamp_or(self.smoothing.release_ms, 0.0, 2000.0, 200.0);
+        self.smoothing.snap_delta = clamp_or(self.smoothing.snap_delta, 0.0, 2.0, 0.7);
         if self.smoothing.attack_ms <= 0.0 && self.smoothing.release_ms <= 0.0 {
             self.smoothing.snap_delta = self.smoothing.snap_delta.max(0.0);
         }
@@ -275,6 +318,19 @@ mod tests {
         assert_eq!(cfg.calibration.gamma, 0.5);
         assert!(cfg.layout.depth <= 0.5);
         assert!(!cfg.sanitize());
+    }
+
+    #[test]
+    fn app_options_are_on_by_default_and_roundtrip() {
+        let cfg = Config::default();
+        assert!(cfg.app.close_to_tray);
+        assert!(cfg.app.start_with_windows);
+        let back = Config::from_toml("[app]\nclose_to_tray = false\n").unwrap();
+        assert!(!back.app.close_to_tray);
+        assert!(back.app.start_with_windows);
+        // Old config files without [app] get both options on.
+        let old = Config::from_toml("[color]\nbrightness = 0.2\n").unwrap();
+        assert!(old.app.close_to_tray && old.app.start_with_windows);
     }
 
     #[test]

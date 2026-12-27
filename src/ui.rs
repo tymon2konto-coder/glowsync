@@ -20,6 +20,7 @@ enum Tab {
     Layout,
     Calibration,
     Device,
+    App,
     Stats,
 }
 
@@ -107,10 +108,14 @@ pub struct GlowSyncApp {
     tray: Option<TrayHandles>,
     quit_requested: bool,
     startup_ticks: u32,
+    /// Last value written to the Windows startup entry.
+    startup_applied: bool,
+    /// True on the first frame when GlowSync was started with --minimized.
+    start_hidden: bool,
 }
 
 impl GlowSyncApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, engine: Arc<Engine>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, engine: Arc<Engine>, start_hidden: bool) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let draft = engine.config();
         let control = engine.control();
@@ -120,6 +125,13 @@ impl GlowSyncApp {
                 eprintln!("tray icon not available: {e}");
                 None
             }
+        };
+        // Keep the per-user Windows startup entry in line with the setting
+        // (it is on by default, so the first launch adds it).
+        let startup_applied = draft.app.start_with_windows;
+        let status = match crate::autostart::set(startup_applied) {
+            Ok(()) => None,
+            Err(e) => Some((format!("Startup setting failed: {e}"), true)),
         };
         Self {
             engine,
@@ -133,10 +145,12 @@ impl GlowSyncApp {
             meas: MeasuredInput::default(),
             control,
             pushed_control: control,
-            status: None,
+            status,
             tray,
             quit_requested: false,
             startup_ticks: 0,
+            startup_applied,
+            start_hidden,
         }
     }
 
@@ -240,6 +254,7 @@ impl GlowSyncApp {
                 (Tab::Layout, "LED layout"),
                 (Tab::Calibration, "Calibration"),
                 (Tab::Device, "Device"),
+                (Tab::App, "App"),
                 (Tab::Stats, "Stats"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, label);
@@ -255,17 +270,24 @@ impl GlowSyncApp {
             ui.add(egui::Slider::new(&mut self.draft.color.brightness, 0.0..=1.0).text("Brightness (0..1)").fixed_decimals(2));
             ui.add(egui::Slider::new(&mut self.draft.color.saturation, 0.0..=2.0).text("Saturation (1 = normal)").fixed_decimals(2));
             ui.add(egui::Slider::new(&mut self.draft.color.black_level, 0.0..=0.15).text("Black level cut (linear)").fixed_decimals(3));
+            ui.add(egui::Slider::new(&mut self.draft.color.black_toe, 0.0..=0.03).text("Near-black cutoff (linear light)").fixed_decimals(3));
+            ui.label("Zones darker than this fade smoothly to off, so a black screen keeps the LEDs dark. Dark scenes brighter than this are not changed.");
+            ui.add(egui::Slider::new(&mut self.draft.color.detail_reject, 0.0..=0.50).text("Ignore small bright details (fraction of each zone)").fixed_decimals(2));
+            ui.label("The brightest part of each LED zone is dropped before averaging, so a cursor, icon or subtitle does not light up the whole zone.");
+            ui.add(egui::Slider::new(&mut self.draft.color.led_blend, 0.0..=0.80).text("Blend each LED with its neighbours").fixed_decimals(2));
+            ui.label("Softens colour along the strip: this share of an LED's colour comes from its two neighbours. 0 = each LED keeps its own zone colour.");
             ui.add(egui::Slider::new(&mut self.draft.calibration.gamma, 1.2..=3.2).text("LED gamma (2.2 typical)").fixed_decimals(2));
             ui.label("Higher gamma brightens mid-tones and deepens shadows; lower gamma makes them darker.");
 
             ui.add_space(10.0);
             ui.strong("Smoothing and flicker control");
-            ui.label("Time constants are in milliseconds. 0 = respond at once. Release is slower than attack so bright flashes fade gently.");
+            ui.label("Time constants are in milliseconds. 0 = respond at once. Release is slower than attack so bright flashes fade gently. Smoothing works on the LED output level, so a fade looks even from black to bright.");
             ui.add(egui::Slider::new(&mut self.draft.smoothing.attack_ms, 0.0..=200.0).text("Attack (toward brighter)").fixed_decimals(0));
             ui.add(egui::Slider::new(&mut self.draft.smoothing.release_ms, 0.0..=500.0).text("Release (toward darker)").fixed_decimals(0));
-            ui.add(egui::Slider::new(&mut self.draft.smoothing.snap_delta, 0.0..=1.0).text("Scene-cut snap threshold (linear)").fixed_decimals(2));
-            ui.label("A jump larger than the snap threshold skips smoothing, so scene cuts do not smear.");
+            ui.add(egui::Slider::new(&mut self.draft.smoothing.snap_delta, 0.0..=1.0).text("Scene-cut snap threshold (share of full white output)").fixed_decimals(2));
+            ui.label("A jump larger than this share of the current full white output skips smoothing, so scene cuts change at once. 1.00 = never snap, every change fades.");
             ui.add(egui::Slider::new(&mut self.draft.smoothing.deadband, 0..=8).text("Deadband (8-bit steps before resend)"));
+            ui.label("0 sends every visible change, for the smoothest fades. Higher values send fewer USB frames but make fades step.");
             ui.checkbox(&mut self.draft.smoothing.dither, "Error-diffusion dithering (less banding in dark gradients)");
 
             ui.add_space(10.0);
@@ -539,6 +561,21 @@ impl GlowSyncApp {
         });
     }
 
+    fn app_tab(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.strong("Window");
+            ui.checkbox(&mut self.draft.app.close_to_tray, "Close button hides GlowSync to the tray");
+            ui.label("GlowSync keeps running in the tray and the strip stays in sync. To quit, right-click the tray icon and choose Quit.");
+            ui.label("When this is off, the close button quits GlowSync and turns the LEDs off.");
+            ui.add_space(10.0);
+            ui.strong("Windows startup");
+            ui.checkbox(&mut self.draft.app.start_with_windows, "Start GlowSync when you sign in to Windows");
+            ui.label("Adds a startup entry for this executable in your Windows user account. It starts hidden in the tray.");
+            ui.label("The entry follows the executable: run GlowSync from its new folder after you move it.");
+        });
+    }
+
     fn stats_tab(&mut self, ui: &mut egui::Ui) {
         let st = &self.engine.stats;
         let captured_fps = st.captured_fps.load(Ordering::Relaxed) as f32 / 1000.0;
@@ -596,6 +633,11 @@ impl GlowSyncApp {
 impl eframe::App for GlowSyncApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.start_hidden {
+            // Started by the Windows startup entry: stay in the tray.
+            self.start_hidden = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         self.startup_ticks += 1;
         if self.startup_ticks == 20 || self.changed_monitors_at.elapsed() > Duration::from_secs(30) {
             self.changed_monitors_at = Instant::now();
@@ -606,6 +648,16 @@ impl eframe::App for GlowSyncApp {
         }
 
         self.poll_tray(&ctx);
+
+        // Close button: hide to the tray by default instead of quitting.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.draft.app.close_to_tray && !self.quit_requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else {
+                self.engine.stop();
+            }
+        }
 
         egui::Panel::top("top").show(ui, |ui| {
             self.top_bar(ui);
@@ -640,6 +692,7 @@ impl eframe::App for GlowSyncApp {
             Tab::Layout => self.layout_tab(ui),
             Tab::Calibration => self.calibration_tab(ui),
             Tab::Device => self.device_tab(ui),
+            Tab::App => self.app_tab(ui),
             Tab::Stats => self.stats_tab(ui),
         });
 
@@ -667,6 +720,22 @@ impl eframe::App for GlowSyncApp {
             }
         }
 
+        // Turn the Windows startup entry on or off when the option changes.
+        if self.draft.app.start_with_windows != self.startup_applied {
+            match crate::autostart::set(self.draft.app.start_with_windows) {
+                Ok(()) => {
+                    let msg = if self.draft.app.start_with_windows {
+                        "GlowSync will start with Windows (hidden in the tray)."
+                    } else {
+                        "GlowSync will not start with Windows."
+                    };
+                    self.set_status(msg, false);
+                }
+                Err(e) => self.set_status(format!("Startup setting failed: {e}"), true),
+            }
+            self.startup_applied = self.draft.app.start_with_windows;
+        }
+
         if self.quit_requested {
             self.engine.stop();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -680,12 +749,14 @@ impl eframe::App for GlowSyncApp {
     }
 }
 
-/// Open the settings window. Returns when the user quits.
-pub fn run(engine: Arc<Engine>) -> eframe::Result<()> {
+/// Open the settings window. Returns when the user quits. `start_hidden`
+/// (from `--minimized`) keeps the window in the tray until it is shown.
+pub fn run(engine: Arc<Engine>, start_hidden: bool) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([880.0, 700.0])
             .with_min_inner_size([720.0, 540.0])
+            .with_visible(!start_hidden)
             .with_icon(egui::IconData {
                 rgba: {
                     // Reuse the tray icon pixels via a temporary tray icon is not
@@ -722,6 +793,6 @@ pub fn run(engine: Arc<Engine>) -> eframe::Result<()> {
     eframe::run_native(
         "GlowSync",
         options,
-        Box::new(move |cc| Ok(Box::new(GlowSyncApp::new(cc, engine)))),
+        Box::new(move |cc| Ok(Box::new(GlowSyncApp::new(cc, engine, start_hidden)))),
     )
 }

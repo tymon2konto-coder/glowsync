@@ -382,6 +382,7 @@ fn capture_loop(engine: Arc<Engine>) {
     let mut capturer_key: Option<(u32, u32, crate::config::HdrMode)> = None;
     let mut processor: Option<FrameProcessor> = None;
     let mut processor_key: Option<ProcessorKey> = None;
+    let mut have_frame = false;
     let mut frame = LinearFrame::new(1, 1);
     let mut one_shot: Option<(OutputMode, u64)> = None;
     let mut next_due = Instant::now();
@@ -420,6 +421,7 @@ fn capture_loop(engine: Arc<Engine>) {
                         );
                         capturer = Some(c);
                         capturer_key = Some(key);
+                        have_frame = false;
                         engine.clear_error();
                     }
                     Err(e) => {
@@ -438,33 +440,46 @@ fn capture_loop(engine: Arc<Engine>) {
                 continue;
             }
 
-            let c = capturer.as_mut().unwrap();
-            match c.acquire(&mut frame) {
-                Ok(()) => {}
-                Err(CaptureError::Timeout) => continue,
+            let fresh = match capturer.as_mut().unwrap().acquire(&mut frame) {
+                Ok(()) => true,
+                Err(CaptureError::Timeout) => {
+                    // No new desktop image (static screen or a video held on a
+                    // frame). Keep easing the last sampled colours toward the
+                    // target, so fades stay smooth between desktop frames.
+                    if !have_frame || processor.is_none() {
+                        continue;
+                    }
+                    false
+                }
                 Err(CaptureError::AccessLost) => {
                     // Display mode change, lock screen or GPU reset: start over.
                     capturer = None;
                     capturer_key = None;
+                    have_frame = false;
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
                 Err(CaptureError::Other(m)) => {
                     capturer = None;
                     capturer_key = None;
+                    have_frame = false;
                     engine.set_error(format!("Capture: {m}"));
                     std::thread::sleep(Duration::from_millis(300));
                     continue;
                 }
-            }
+            };
             let acquired_at = Instant::now();
             next_due = acquired_at + min_interval;
 
-            // Age of the desktop image: present time -> acquire time (QPC, 100 ns ticks).
-            if c.last_present_time > 0 && c.last_acquire_qpc > c.last_present_time {
-                let age_us = ((c.last_acquire_qpc - c.last_present_time) / 10).clamp(0, 1_000_000) as u32;
-                let prev = engine.stats.frame_age_us.load(Ordering::Relaxed);
-                engine.stats.frame_age_us.store(ewma(prev, age_us), Ordering::Relaxed);
+            if fresh {
+                have_frame = true;
+                // Age of the desktop image: present time -> acquire time (QPC, 100 ns ticks).
+                let c = capturer.as_ref().unwrap();
+                if c.last_present_time > 0 && c.last_acquire_qpc > c.last_present_time {
+                    let age_us = ((c.last_acquire_qpc - c.last_present_time) / 10).clamp(0, 1_000_000) as u32;
+                    let prev = engine.stats.frame_age_us.load(Ordering::Relaxed);
+                    engine.stats.frame_age_us.store(ewma(prev, age_us), Ordering::Relaxed);
+                }
             }
 
             let pkey = ProcessorKey::Zones {
@@ -494,26 +509,13 @@ fn capture_loop(engine: Arc<Engine>) {
             let process_us = t0.elapsed().as_micros().clamp(0, 1_000_000) as u32;
             let prev = engine.stats.process_us.load(Ordering::Relaxed);
             engine.stats.process_us.store(ewma(prev, process_us), Ordering::Relaxed);
-            engine.stats.frames_captured.fetch_add(1, Ordering::Relaxed);
-            if let Some(fps) = capture_meter.tick(acquired_at) {
-                engine.stats.captured_fps.store((fps * 1000.0) as u32, Ordering::Relaxed);
-            }
-            match outcome {
-                FrameOut::Send => {
-                    seq += 1;
-                    if engine.slot.publish(SlotFrame {
-                        payload: FramePayload::Colors(proc.colors().to_vec()),
-                        ready_at: acquired_at,
-                        seq,
-                    }) == 1
-                    {
-                        engine.stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-                FrameOut::Skip => {
-                    engine.stats.frames_skipped.fetch_add(1, Ordering::Relaxed);
+            if fresh {
+                engine.stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+                if let Some(fps) = capture_meter.tick(acquired_at) {
+                    engine.stats.captured_fps.store((fps * 1000.0) as u32, Ordering::Relaxed);
                 }
             }
+            publish_outcome(&engine, proc, outcome, acquired_at, &mut seq);
         } else {
             // Non-capture modes run at about 60 Hz so smoothing, live slider
             // changes and mode switches take effect quickly.
@@ -589,6 +591,27 @@ fn capture_loop(engine: Arc<Engine>) {
         }
     }
     info!("capture thread stopped");
+}
+
+/// Publish a pipeline result from the capture path: send colours to the
+/// mailbox, or count the frame as skipped.
+fn publish_outcome(engine: &Engine, proc: &FrameProcessor, outcome: FrameOut, ready_at: Instant, seq: &mut u64) {
+    match outcome {
+        FrameOut::Send => {
+            *seq += 1;
+            if engine.slot.publish(SlotFrame {
+                payload: FramePayload::Colors(proc.colors().to_vec()),
+                ready_at,
+                seq: *seq,
+            }) == 1
+            {
+                engine.stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        FrameOut::Skip => {
+            engine.stats.frames_skipped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 fn open_device(api: &mut HidApi) -> Result<DeviceHandle> {

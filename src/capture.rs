@@ -214,14 +214,36 @@ float3 srgb_to_linear(float3 c) {
     return lerp(c / 12.92, pow((abs(c) + 0.055) / 1.055, 2.4), step(0.04045, c));
 }
 
+// Box average over one output pixel's full source footprint: 16 bilinear
+// taps (4 x 4) spread across the footprint (uv step = ddx + ddy of the
+// interpolated uv), so every source pixel inside the footprint contributes.
+// EXPR converts one raw tap to linear light; the average is in linear light.
+#define BOX_AVERAGE(EXPR) \
+    float2 fp = abs(ddx(uv)) + abs(ddy(uv)); \
+    float3 acc = float3(0.0, 0.0, 0.0); \
+    for (int ty = 0; ty < 4; ty++) { \
+        for (int tx = 0; tx < 4; tx++) { \
+            float2 o = (float2(tx, ty) + 0.5) * 0.25 - 0.5; \
+            float3 s = srcTex.SampleLevel(linearSampler, uv + o * fp, 0).rgb; \
+            acc += EXPR; \
+        } \
+    } \
+    return acc * (1.0 / 16.0);
+
+float3 srgb_box(float2 uv) {
+    BOX_AVERAGE(srgb_to_linear(saturate(s)))
+}
+
 float4 PSSrgb(VSOut i) : SV_Target {
-    float3 c = srcTex.SampleLevel(linearSampler, i.uv, 0).rgb;
-    return float4(srgb_to_linear(saturate(c)), 1.0);
+    return float4(srgb_box(i.uv), 1.0);
+}
+
+float3 scrgb_box(float2 uv) {
+    BOX_AVERAGE(max(s / SDR_SCALE, 0.0))
 }
 
 float4 PSScrgb(VSOut i) : SV_Target {
-    float3 c = srcTex.SampleLevel(linearSampler, i.uv, 0).rgb;
-    return float4(max(c / SDR_SCALE, 0.0), 1.0);
+    return float4(scrgb_box(i.uv), 1.0);
 }
 
 float3 pq_to_linear(float3 v) {
@@ -234,9 +256,12 @@ float3 pq_to_linear(float3 v) {
     return pow(max(p - c1, 0.0) / max(c2 - c3 * p, 1e-6), 1.0 / m1);
 }
 
+float3 hdr10_box(float2 uv) {
+    BOX_AVERAGE(pq_to_linear(saturate(s)) * 10000.0)
+}
+
 float4 PSHdr10(VSOut i) : SV_Target {
-    float3 v = srcTex.SampleLevel(linearSampler, i.uv, 0).rgb;
-    float3 nits = pq_to_linear(v) * 10000.0;
+    float3 nits = hdr10_box(i.uv);
     float3 c = float3(
         dot(nits, float3(1.6605, -0.5876, -0.0728)),
         dot(nits, float3(-0.1246, 1.1329, -0.0083)),
@@ -675,6 +700,15 @@ mod tests {
         assert!((half_to_f32(0x3555) - 0.33325195).abs() < 1e-6);
         assert!(half_to_f32(0x7c00).is_infinite());
         assert!(half_to_f32(0x7e00).is_nan());
+    }
+
+    #[test]
+    fn box_filter_shaders_compile() {
+        let plain = HLSL.replace("SDR_SCALE", "1.0");
+        for (entry, target) in [("VSMain", "vs_5_0"), ("PSSrgb", "ps_5_0"), ("PSScrgb", "ps_5_0"), ("PSHdr10", "ps_5_0")] {
+            let r = unsafe { compile_shader(&plain, entry, target) };
+            assert!(r.is_ok(), "{entry}: {:?}", r.err());
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ Facts that drove the design:
 | `color` | sRGB transfer, Mat3, CIE xy, hue-preserving clamp | nothing | unit tests with known values |
 | `calibration` | WB gains, CCM, measurements -> matrix, gamma | `color` | unit tests (identity, cool white, real gamut) |
 | `sampling` | Layout -> placements -> pixel zone rectangles | nothing | unit tests for every start corner/direction |
-| `pipeline` | Zone means -> linear light -> calibration -> smoothing -> 8-bit | the above | unit tests per stage |
+| `pipeline` | Zone sampling -> linear light -> calibration -> smoothing -> 8-bit | the above | unit tests per stage |
 | `config` | TOML model, clamping, validation | serde/toml | round-trip tests |
 | `capture` (Win) | DXGI duplication, GPU downscale, HDR decode, readback | windows | live run, monitor test |
 | `engine` (Win) | Threads, mailbox, device reconnect, stats | all above | headless runs |
@@ -80,10 +80,13 @@ capture thread                          sender thread
   recreates the capturer after 150 ms.
 * **GPU downscale**: the desktop texture is drawn with a fullscreen triangle
   into a small `R16G16B16A16_FLOAT` target (width `capture.small_width`,
-  default 320, so 320x180 for 16:9). A linear sampler does the averaging; the
-  pixel shader outputs **linear sRGB float**, so the CPU never decodes gamma
-  and never touches a full-resolution frame (about 460 KB read back per frame
-  instead of 8 MB).
+  default 320, so 320x180 for 16:9). Each output pixel is a **box average** of
+  its full source footprint: 16 bilinear taps (4 x 4) spread across the
+  footprint (`ddx` + `ddy` of uv), each linearised before averaging, so the
+  small frame is a true downscale and not a point sample. The pixel shader
+  outputs **linear sRGB float**, so the CPU never decodes gamma and never
+  touches a full-resolution frame (about 460 KB read back per frame instead of
+  8 MB).
 * **Shader variants** by input format and DXGI colour space:
   * `B8G8R8A8` / 10-bit in SDR: sRGB EOTF to linear.
   * `R16G16B16A16_FLOAT` (scRGB, HDR desktop): linear already; divided by the
@@ -103,9 +106,24 @@ capture thread                          sender thread
   device's own adapter. On multi-GPU systems only outputs of the default GPU
   are capturable; this is a documented limitation.
 
-## 5. Colour pipeline (all in linear light)
+## 5. Colour pipeline (linear light after sampling)
 
-Order per LED zone, after averaging the zone's linear sRGB pixels:
+Order per LED zone, after sampling the zone's pixels (see below):
+
+**Zone sampling** is a trimmed, perceptual mean. Every pixel is encoded to
+output drive (`linear ^ (1 / gamma)`); the brightest `color.detail_reject`
+fraction of the zone (default 0.10, ranked by linear luminance) is dropped;
+the rest are averaged in drive space and the mean is converted back to linear
+(`mean ^ gamma`). A uniform zone keeps its exact colour; a tiny zone (1x1)
+is never emptied. A small bright object (cursor, icon, subtitle) therefore
+cannot pull its LED bright, and bright pixels no longer outweigh dark ones the
+way they did in a linear-light mean.
+
+After the per-zone means, each LED is blended with its two neighbours in
+drive space: `own * (1 - led_blend) + (prev + next) * led_blend / 2`
+(default 0.25; the two strip ends clamp to themselves), then converted back
+to linear. A uniform zone keeps its colour; a sharp colour edge along the
+strip softens.
 
 1. **Hue-preserving clamp** to 0..1 (HDR or overshoot values are scaled by
    max-component, so hue does not change).
@@ -114,16 +132,19 @@ Order per LED zone, after averaging the zone's linear sRGB pixels:
    0.7152G + 0.0722B`; then hue-preserving clamp.
 4. **Calibration matrix** `M = CCM * diag(wb)` -> linear LED light, clamp.
 5. **Brightness** multiply (linear).
-6. **Temporal smoothing** (linear): separate attack and release time constants
-   (`alpha = 1 - exp(-dt / tau)`, frame-rate independent), per-LED snap when
-   the largest channel jump exceeds `snap_delta` (scene cuts), instant on the
-   first frame after start/pause/layout change.
-7. **LED gamma**: `drive = light^(1 / gamma)` (default 2.2).
+6. **LED gamma**: `drive = light^(1 / gamma)` (default 2.2).
+7. **Temporal smoothing** (on the output drive): separate attack and release
+   time constants (`alpha = 1 - exp(-dt / tau)`, frame-rate independent),
+   per-LED snap when the largest channel jump exceeds `snap_delta` times the
+   current full-white output drive (scene cuts; `snap_delta` 1.0 = never
+   snap), instant on the first frame after start/pause/layout change. The
+   capture thread also runs this step when no new desktop image arrives, so a
+   fade keeps moving at up to `capture.fps` between desktop frames.
 8. **Quantise** to 8-bit with optional per-LED/channel error diffusion (the
    running error is added before rounding; long-run average is exact, which
    removes banding on dark gradients).
-9. **Deadband**: if no LED differs from the last sent colours by more than
-   `deadband` 8-bit steps, the frame is not sent at all.
+9. **Deadband**: if no LED's un-dithered value differs from the last sent
+   frame by more than `deadband` 8-bit steps, the frame is not sent at all.
 
 Decisions:
 
@@ -140,13 +161,27 @@ Decisions:
   `inv(M_led) * M_srgb(target white)`. White may map above 1 when the LED
   gamut cannot reach the target white; the pipeline scales that colour down
   without hue shift rather than clipping channels (which would tint).
-* **Smoothing before gamma, deadband after quantisation** – smoothing linear
-  light avoids brightness-dependent easing; deadband on the final 8-bit values
-  matches what the strip actually shows and stops USB traffic on a static
-  screen entirely.
-* **Dithering after smoothing** – dither never feeds back into smoothing; the
-  deadband ignores the ±1 LSB dither chatter so a static dark scene still
-  sends nothing.
+* **Trimmed perceptual zone mean** – linear-light averaging gave one white
+  pixel 100x the weight of a dark grey one, and weighted bright pixels far
+  more than the eye does, so a small coloured object took over its LED.
+  Encoding pixels to drive before averaging matches the eye; dropping the
+  brightest slice first removes small details entirely.
+* **Near-black toe** – brightness (0.15) applied before the LED gamma (1/2.2)
+  lifts video black (sRGB ~16) to about 10 of 255 LED codes, which reads as a
+  faint green glow once the room is dark. After gamma, a zone whose brightest
+  source channel is below `color.black_toe` (default 0.009 linear) is scaled
+  by a quartic toe: 1 at the threshold, 0 at a third of it. Zones above the
+  threshold (dark scenes) are unchanged; a screen of true 0 gives output 0.
+* **Smoothing after gamma, in output drive** – the eye sees LED drive roughly
+  linearly, so easing the drive value gives even fades. Smoothing linear light
+  and then applying gamma makes the first frame out of black jump (at gamma
+  2.2 a 15% linear step is a 42% output step) and the rest creep.
+* **Deadband on the un-dithered value** – the skip test compares the rounded
+  un-dithered 8-bit codes, so ±1 LSB dither chatter never resends a frame on a
+  static scene, while `deadband = 0` still sends every real 1-step fade.
+* **Smoothing ticks without a new desktop frame** – when Desktop Duplication
+  reports no new frame, the pipeline re-runs on the last sampled colours at up
+  to `capture.fps`, so fades do not freeze and step at the video frame rate.
 * **Rejected**: 3D `.cube` LUT import (matrix + 1D gamma covers the requested
   controls; would be a separate feature); per-zone calibration (measured LED
   variation is not available without a camera per zone).

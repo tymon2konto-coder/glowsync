@@ -8,11 +8,14 @@
 //! * [`sampling`] – LED layout -> screen zones.
 //! * [`pipeline`] – per-frame linear-light processing, smoothing, quantising.
 //! * [`config`] – TOML settings.
+//! * [`autostart`] – per-user Windows startup entry (Windows).
 //! * [`capture`] – DXGI Desktop Duplication with GPU downscale (Windows).
 //! * [`engine`] – capture/sender threads and their shared state (Windows).
 //! * [`ui`] – egui settings window and tray icon (Windows).
 
 pub mod calibration;
+#[cfg(windows)]
+pub mod autostart;
 #[cfg(windows)]
 pub mod capture;
 pub mod color;
