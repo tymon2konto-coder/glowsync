@@ -132,6 +132,30 @@ red, green, blue and white (measured on the wall), and the target white (D65
 for sRGB). GlowSync computes the 3x3 matrix that maps screen colours to the
 LED light with the same XYZ. White balance gains reset to 1.
 
+## Auto setup
+
+The **Auto** tab has a one-click **Run screen test + auto config** button. It
+covers the chosen monitor with black, greys, white and pure colours for a few
+seconds, captures each patch through the real capture path, and compares what
+came back with what the screen showed. It then
+
+* reports any patch that does not match (wrong monitor, wrong HDR handling),
+* checks that a black screen sends zero to the LEDs (raises the near-black cut
+  if the capture reads a leak),
+* flips the screen between white and black at 320, 480 and 640 px wide frames,
+  measures the real frame rate and CPU time per frame, and picks the widest
+  frame that stays under 0.75 ms and gives every LED zone at least 16 pixels,
+* sets the capture rate to the measured screen rate, capped at 120 fps so USB
+  keeps up on a full-colour frame,
+* retries with plain sRGB handling when "HDR auto" gives wrong neutral colours.
+
+Software cannot see the LEDs. The same tab has guided checks for the rest:
+the layout test pattern with **Rotate start corner** and **Flip direction**
+buttons, a grey-patch white-balance check with **Too blue / Too green /
+Too pink / Too yellow** buttons, and an **Immersion** slider (0 = faithful to
+the screen; higher adds saturation, slows the fade out and deepens the
+near-black cut).
+
 ## Tuning colour and motion
 
 | Setting | Default | Meaning |
@@ -148,6 +172,7 @@ LED light with the same XYZ. White balance gains reset to 1.
 | Scene-cut snap | 0.70 | A per-LED jump above this share of the current full white output skips smoothing. 1.00 = never snap, every change fades. |
 | Deadband | 0 | Do not resend a frame until some LED's un-dithered value changes by more than this many 8-bit steps. 0 = every visible change is sent. |
 | Dither | on | Error diffusion of 8-bit LED values; removes banding in dark gradients. |
+| Immersion | 0.00 | 0 = faithful to the screen. 1 adds 30% saturation, slows attack by 20% and release by 60%, and deepens the near-black cut by half. |
 
 Set **Attack = 0** and **Release = 0** for no smoothing at all (hard cuts).
 

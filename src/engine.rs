@@ -140,6 +140,9 @@ impl LatestSlot {
 #[derive(Default)]
 pub struct Stats {
     pub connected: AtomicBool,
+    /// True while the capture thread holds the desktop duplication (the Auto
+    /// screen test waits for this to go false before it captures itself).
+    pub capturer_active: AtomicBool,
     /// LED count reported by the device (0 = not known yet).
     pub led_count: AtomicU16,
     /// Firmware packed as major << 16 | minor << 8 | patch.
@@ -396,6 +399,13 @@ fn capture_loop(engine: Arc<Engine>) {
 
         // Wait until the device is known and the output is not paused.
         if ctl.paused || led_count == 0 || led_count > 253 {
+            // Release the desktop duplication while paused or unplugged, so
+            // the Auto screen test (or another app) can capture the desktop.
+            if capturer.take().is_some() {
+                capturer_key = None;
+                have_frame = false;
+            }
+            engine.stats.capturer_active.store(false, Ordering::Release);
             std::thread::sleep(Duration::from_millis(10));
             if let Some(p) = processor.as_mut() {
                 p.reset();
@@ -422,6 +432,7 @@ fn capture_loop(engine: Arc<Engine>) {
                         capturer = Some(c);
                         capturer_key = Some(key);
                         have_frame = false;
+                        engine.stats.capturer_active.store(true, Ordering::Release);
                         engine.clear_error();
                     }
                     Err(e) => {
@@ -456,6 +467,7 @@ fn capture_loop(engine: Arc<Engine>) {
                     capturer = None;
                     capturer_key = None;
                     have_frame = false;
+                    engine.stats.capturer_active.store(false, Ordering::Release);
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
@@ -463,6 +475,7 @@ fn capture_loop(engine: Arc<Engine>) {
                     capturer = None;
                     capturer_key = None;
                     have_frame = false;
+                    engine.stats.capturer_active.store(false, Ordering::Release);
                     engine.set_error(format!("Capture: {m}"));
                     std::thread::sleep(Duration::from_millis(300));
                     continue;
@@ -518,7 +531,13 @@ fn capture_loop(engine: Arc<Engine>) {
             publish_outcome(&engine, proc, outcome, acquired_at, &mut seq);
         } else {
             // Non-capture modes run at about 60 Hz so smoothing, live slider
-            // changes and mode switches take effect quickly.
+            // changes and mode switches take effect quickly. Release the
+            // desktop duplication while no screen capture is needed.
+            if capturer.take().is_some() {
+                capturer_key = None;
+                have_frame = false;
+            }
+            engine.stats.capturer_active.store(false, Ordering::Release);
             std::thread::sleep(Duration::from_millis(15));
             let now = Instant::now();
             match ctl.output {

@@ -36,6 +36,9 @@ use crate::pipeline::LinearFrame;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorInfo {
     pub index: u32,
+    /// Top-left of the monitor in Windows desktop pixels.
+    pub x: i32,
+    pub y: i32,
     pub name: String,
     pub adapter: String,
     pub width: u32,
@@ -129,6 +132,8 @@ pub fn monitors() -> Vec<MonitorInfo> {
                 };
                 out.push(MonitorInfo {
                     index,
+                    x: desc.DesktopCoordinates.left,
+                    y: desc.DesktopCoordinates.top,
                     name: wide_to_string(&desc.DeviceName),
                     adapter: adapter_name.clone(),
                     width: w,

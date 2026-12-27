@@ -15,6 +15,8 @@
 
 pub mod calibration;
 #[cfg(windows)]
+pub mod auto;
+#[cfg(windows)]
 pub mod autostart;
 #[cfg(windows)]
 pub mod capture;

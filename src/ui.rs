@@ -21,6 +21,7 @@ enum Tab {
     Calibration,
     Device,
     App,
+    Auto,
     Stats,
 }
 
@@ -112,6 +113,14 @@ pub struct GlowSyncApp {
     startup_applied: bool,
     /// True on the first frame when GlowSync was started with --minimized.
     start_hidden: bool,
+    /// Lines from the last Auto screen test.
+    auto_report: Vec<crate::auto::ReportLine>,
+    /// Screen test in progress (drives the full-screen test colour).
+    auto_run: Option<crate::auto::AutoRun>,
+    /// Control state to restore when the screen test ends.
+    auto_prev_control: Control,
+    /// Window position and inner size to restore when the screen test ends.
+    auto_prev_rect: Option<(egui::Pos2, egui::Vec2)>,
 }
 
 impl GlowSyncApp {
@@ -151,6 +160,10 @@ impl GlowSyncApp {
             startup_ticks: 0,
             startup_applied,
             start_hidden,
+            auto_report: Vec::new(),
+            auto_run: None,
+            auto_prev_control: control,
+            auto_prev_rect: None,
         }
     }
 
@@ -255,6 +268,7 @@ impl GlowSyncApp {
                 (Tab::Calibration, "Calibration"),
                 (Tab::Device, "Device"),
                 (Tab::App, "App"),
+                (Tab::Auto, "Auto"),
                 (Tab::Stats, "Stats"),
             ] {
                 ui.selectable_value(&mut self.tab, tab, label);
@@ -576,6 +590,141 @@ impl GlowSyncApp {
         });
     }
 
+    fn auto_tab(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.strong("Auto setup");
+            ui.label("One click tests the screen capture and picks the capture settings. GlowSync covers the monitor with black, grey, white and pure colours for a few seconds, then comes back. Do not touch the mouse until it ends.");
+            let monitor_label = self
+                .monitors
+                .iter()
+                .find(|m| m.index == self.draft.capture.monitor)
+                .map(|m| m.label())
+                .unwrap_or_else(|| format!("monitor #{} (not attached?)", self.draft.capture.monitor));
+            egui::ComboBox::from_label("Monitor for the screen test")
+                .selected_text(monitor_label)
+                .show_ui(ui, |ui| {
+                    for m in &self.monitors {
+                        ui.selectable_value(&mut self.draft.capture.monitor, m.index, m.label());
+                    }
+                });
+            if ui.button("Run screen test + auto config").clicked() {
+                match self.monitors.iter().find(|m| m.index == self.draft.capture.monitor).cloned() {
+                    Some(mon) => {
+                        self.auto_run = Some(crate::auto::AutoRun::start(mon.clone(), &self.draft));
+                        self.auto_prev_control = self.control;
+                        // Turn the strip off and stop the engine's capture, so
+                        // the test can own the desktop duplication.
+                        self.control.output = OutputMode::Off;
+                        self.control.test_pattern = false;
+                        self.control.paused = false;
+                        self.engine.set_control(self.control);
+                        self.pushed_control = self.control;
+                        self.auto_report.clear();
+                        let ctx = ui.ctx().clone();
+                        self.auto_prev_rect = ctx.input(|i| {
+                            let vp = i.viewport();
+                            match (vp.outer_rect, vp.inner_rect) {
+                                (Some(o), Some(n)) => Some((o.min, n.size())),
+                                _ => None,
+                            }
+                        });
+                        // A borderless topmost window that covers the monitor.
+                        // (True full screen is optimised past desktop capture.)
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(mon.x as f32, mon.y as f32)));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(mon.width as f32, mon.height as f32)));
+                        ctx.request_repaint();
+                    }
+                    None => {
+                        self.auto_report = vec![crate::auto::ReportLine {
+                            text: format!("Screen test failed: monitor #{} is not attached. Pick a monitor first.", self.draft.capture.monitor),
+                            ok: false,
+                        }];
+                    }
+                }
+            }
+            for line in &self.auto_report {
+                let colour = if line.ok {
+                    egui::Color32::from_rgb(130, 220, 150)
+                } else {
+                    egui::Color32::from_rgb(245, 175, 95)
+                };
+                ui.colored_label(colour, &line.text);
+            }
+
+            ui.add_space(12.0);
+            ui.strong("LED check (by eye)");
+            ui.label("Software cannot see the LEDs. These steps check which LED is on which side, and the true-white tint on the wall.");
+            ui.checkbox(&mut self.control.test_pattern, "Show layout test pattern (screen sync paused)");
+            ui.label("As seen from the front: LEFT side red, TOP side green, RIGHT side blue, BOTTOM side yellow, very last LED white.");
+            ui.horizontal(|ui| {
+                if ui.button("Rotate start corner").clicked() {
+                    let idx = StartCorner::ALL.iter().position(|s| *s == self.draft.layout.start).unwrap_or(0);
+                    self.draft.layout.start = StartCorner::ALL[(idx + 1) % StartCorner::ALL.len()];
+                    self.control.test_pattern = true;
+                }
+                if ui.button("Flip direction").clicked() {
+                    self.draft.layout.direction = match self.draft.layout.direction {
+                        Direction::Clockwise => Direction::CounterClockwise,
+                        Direction::CounterClockwise => Direction::Clockwise,
+                    };
+                    self.control.test_pattern = true;
+                }
+                if ui.button("Back to screen sync").clicked() {
+                    self.control.test_pattern = false;
+                    self.control.output = OutputMode::Sync;
+                    self.control.paused = false;
+                }
+            });
+            ui.label("Click Rotate or Flip until the colours match the sides. Each click changes the strip at once. If one side has too many or too few LEDs, fix the side counts in the LED layout tab.");
+
+            ui.add_space(12.0);
+            ui.strong("White balance check (by eye)");
+            ui.label("Show the grey patch. Compare the screen patch with the light on the wall. Click the word that matches the light tint. Repeat until the light looks neutral. The gains are saved live.");
+            ui.horizontal(|ui| {
+                if ui.button("Show grey 50% patch").clicked() {
+                    self.apply_patch([128, 128, 128]);
+                }
+                if ui.button("Show white patch").clicked() {
+                    self.apply_patch([255, 255, 255]);
+                }
+                if ui.button("Back to screen sync").clicked() {
+                    self.control.output = OutputMode::Sync;
+                    self.control.test_pattern = false;
+                    self.control.paused = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Too blue").clicked() {
+                    crate::auto::nudge_white_balance(&mut self.draft.calibration.wb, true, false, false, false);
+                }
+                if ui.button("Too green").clicked() {
+                    crate::auto::nudge_white_balance(&mut self.draft.calibration.wb, false, true, false, false);
+                }
+                if ui.button("Too pink").clicked() {
+                    crate::auto::nudge_white_balance(&mut self.draft.calibration.wb, false, false, true, false);
+                }
+                if ui.button("Too yellow").clicked() {
+                    crate::auto::nudge_white_balance(&mut self.draft.calibration.wb, false, false, false, true);
+                }
+                if ui.button("Reset gains").clicked() {
+                    self.draft.calibration.wb = [1.0, 1.0, 1.0];
+                }
+            });
+            ui.label(format!(
+                "White balance gains now: R {:.3}, G {:.3}, B {:.3}",
+                self.draft.calibration.wb[0], self.draft.calibration.wb[1], self.draft.calibration.wb[2]
+            ));
+
+            ui.add_space(12.0);
+            ui.strong("Look");
+            ui.add(egui::Slider::new(&mut self.draft.color.immersion, 0.0..=1.0).text("Immersion").fixed_decimals(2));
+            ui.label("0.00 = faithful to the screen. Higher values add saturation, slow the fade out and deepen the near-black cut for a stronger, more cinematic feel.");
+        });
+    }
+
     fn stats_tab(&mut self, ui: &mut egui::Ui) {
         let st = &self.engine.stats;
         let captured_fps = st.captured_fps.load(Ordering::Relaxed) as f32 / 1000.0;
@@ -638,6 +787,36 @@ impl eframe::App for GlowSyncApp {
             self.start_hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+        // Auto screen test: the window shows the test colour full screen,
+        // and the test advances one step per frame. No panels, no blocking.
+        if let Some(mut run) = self.auto_run.take() {
+            let finished = run.step(&self.engine, &mut self.draft);
+            let c = run.colour();
+            let colour = egui::Color32::from_rgb(c[0], c[1], c[2]);
+            match finished {
+                Some(report) => {
+                    self.auto_report = report.lines;
+                    // Back to a normal titled window at its old place.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                    if let Some((pos, size)) = self.auto_prev_rect.take() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                    }
+                    self.control = self.auto_prev_control;
+                    self.engine.set_config(self.draft.clone());
+                    self.last_applied = self.draft.clone();
+                    self.save_due = Some(Instant::now() + Duration::from_millis(300));
+                    self.engine.set_control(self.control);
+                    self.pushed_control = self.control;
+                }
+                None => self.auto_run = Some(run),
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(colour)).show(ui, |_| {});
+            ctx.request_repaint();
+            return;
+        }
+
         self.startup_ticks += 1;
         if self.startup_ticks == 20 || self.changed_monitors_at.elapsed() > Duration::from_secs(30) {
             self.changed_monitors_at = Instant::now();
@@ -693,6 +872,7 @@ impl eframe::App for GlowSyncApp {
             Tab::Calibration => self.calibration_tab(ui),
             Tab::Device => self.device_tab(ui),
             Tab::App => self.app_tab(ui),
+            Tab::Auto => self.auto_tab(ui),
             Tab::Stats => self.stats_tab(ui),
         });
 

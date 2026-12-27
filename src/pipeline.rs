@@ -81,17 +81,20 @@ impl PipelineParams {
     pub fn from_config(cfg: &Config) -> Self {
         let mut cal = cfg.calibration.clone();
         cal.sanitize();
+        // Immersion (0 = faithful): a little more saturation, a slower fade
+        // out and a deeper near-black cut. 0 leaves every value untouched.
+        let imm = cfg.color.immersion.clamp(0.0, 1.0);
         Self {
             matrix: cal.matrix(),
             inv_gamma: 1.0 / cal.gamma,
             brightness: cfg.color.brightness.clamp(0.0, 1.0),
-            saturation: cfg.color.saturation.clamp(0.0, 3.0),
+            saturation: (cfg.color.saturation.clamp(0.0, 3.0) * (1.0 + 0.30 * imm)).clamp(0.0, 3.0),
             black_level: cfg.color.black_level.clamp(0.0, 0.2),
-            black_toe: cfg.color.black_toe.clamp(0.0, 0.05),
+            black_toe: (cfg.color.black_toe.clamp(0.0, 0.05) * (1.0 + 0.5 * imm)).min(0.05),
             detail_reject: cfg.color.detail_reject.clamp(0.0, 0.5),
             led_blend: cfg.color.led_blend.clamp(0.0, 0.8),
-            attack_tau: cfg.smoothing.attack_ms.max(0.0) / 1000.0,
-            release_tau: cfg.smoothing.release_ms.max(0.0) / 1000.0,
+            attack_tau: cfg.smoothing.attack_ms.max(0.0) * (1.0 + 0.20 * imm) / 1000.0,
+            release_tau: cfg.smoothing.release_ms.max(0.0) * (1.0 + 0.60 * imm) / 1000.0,
             snap_delta: cfg.smoothing.snap_delta.max(0.0),
             deadband: cfg.smoothing.deadband,
             dither: cfg.smoothing.dither,
@@ -892,6 +895,26 @@ mod tests {
         assert!(matches!(out, FrameOut::Skip));
         assert_eq!(proc.colors()[0], first);
         assert_eq!(proc.err[0], [0.0; 3]);
+    }
+
+    #[test]
+    fn immersion_boosts_saturation_and_slows_release() {
+        let base = ColorConfig::default();
+        let faithful = params(Calibration::default(), base.clone(), SmoothingConfig::default());
+        let cinematic = params(
+            Calibration::default(),
+            ColorConfig { immersion: 1.0, ..base },
+            SmoothingConfig::default(),
+        );
+        // Immersion 0 keeps the user's values exactly.
+        assert!((faithful.saturation - 1.0).abs() < 1e-6);
+        assert!((faithful.release_tau - 0.200).abs() < 1e-6);
+        assert!((faithful.attack_tau - 0.060).abs() < 1e-6);
+        // Immersion 1 adds saturation, slows release more than attack, deepens the toe.
+        assert!((cinematic.saturation - 1.30).abs() < 1e-5);
+        assert!((cinematic.release_tau - 0.320).abs() < 1e-5);
+        assert!((cinematic.attack_tau - 0.072).abs() < 1e-5);
+        assert!((cinematic.black_toe - 0.0135).abs() < 1e-5);
     }
 
     #[test]

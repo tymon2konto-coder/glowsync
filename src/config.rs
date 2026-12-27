@@ -134,6 +134,10 @@ pub struct ColorConfig {
     /// channel is below this fades smoothly to off (zero at a third of it), so
     /// a black screen keeps the LEDs dark while dark scenes stay lit. 0 = off.
     pub black_toe: f32,
+    /// Cinematic boost on top of the faithful look, 0..=1. 0 = faithful to
+    /// the screen. Higher values add saturation, slow the fade out and deepen
+    /// the near-black cut.
+    pub immersion: f32,
 }
 
 impl Default for ColorConfig {
@@ -145,6 +149,7 @@ impl Default for ColorConfig {
             detail_reject: 0.10,
             led_blend: 0.25,
             black_toe: 0.009,
+            immersion: 0.0,
         }
     }
 }
@@ -193,6 +198,7 @@ impl Config {
         self.color.detail_reject = clamp_or(self.color.detail_reject, 0.0, 0.5, 0.10);
         self.color.led_blend = clamp_or(self.color.led_blend, 0.0, 0.8, 0.25);
         self.color.black_toe = clamp_or(self.color.black_toe, 0.0, 0.05, 0.009);
+        self.color.immersion = clamp_or(self.color.immersion, 0.0, 1.0, 0.0);
         self.smoothing.attack_ms = clamp_or(self.smoothing.attack_ms, 0.0, 1000.0, 60.0);
         self.smoothing.release_ms = clamp_or(self.smoothing.release_ms, 0.0, 2000.0, 200.0);
         self.smoothing.snap_delta = clamp_or(self.smoothing.snap_delta, 0.0, 2.0, 0.7);
