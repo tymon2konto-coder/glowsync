@@ -62,6 +62,10 @@ cargo test
 .\target\release\glowsync.exe
 ```
 
+GlowSync is a windowed Windows app: it opens no console (terminal) window.
+When you start it from a terminal, the command line options below print into
+that terminal.
+
 The first run writes `glowsync.toml` next to the executable. Keep it there,
 or pass `--config <path>`. The tray icon (bottom right) has *Show*, *Screen
 sync*, *Turn LEDs off* and *Quit*. Quitting always sends a black frame, so the

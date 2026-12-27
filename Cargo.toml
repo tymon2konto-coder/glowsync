@@ -1,6 +1,6 @@
 [package]
 name = "glowsync"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Direct, colour-calibrated, low-latency ambient lighting for Robobloq SyncLight USB LED strips"
 license = "MIT"
@@ -30,7 +30,7 @@ toml = "1.2.3"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 tray-icon = "0.29.0"
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Devices_Display", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D_Fxc", "Win32_System_Performance", "Win32_System_Registry", "Win32_Security"] }
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Devices_Display", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_Graphics_Direct3D_Fxc", "Win32_System_Performance", "Win32_System_Registry", "Win32_Security", "Win32_System_Console", "Win32_Storage_FileSystem"] }
 
 [profile.release]
 opt-level = 3

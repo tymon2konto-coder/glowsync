@@ -5,6 +5,9 @@
 //!   prints statistics; useful for scripts and timing checks.
 //! * `glowsync --off` sends a black frame and exits.
 
+// Release builds use the Windows GUI subsystem, so no console window opens.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -41,7 +44,56 @@ struct Cli {
     minimized: bool,
 }
 
+/// Release builds have no console of their own. When started from a terminal
+/// (for example `--headless`), attach to that terminal so output still shows.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_parent_console() {
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    use windows::core::w;
+    fn valid(h: Option<HANDLE>) -> bool {
+        h.is_some_and(|h| !h.0.is_null() && h.0 as isize != -1)
+    }
+    unsafe {
+        // Pipes and file redirection are already inherited: keep them.
+        let out = GetStdHandle(STD_OUTPUT_HANDLE).ok();
+        let err = GetStdHandle(STD_ERROR_HANDLE).ok();
+        if valid(out) && valid(err) {
+            return;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
+            return;
+        }
+        // Rust writes to the handles from GetStdHandle, so point them at CONOUT$.
+        if let Ok(h) = CreateFileW(
+            w!("CONOUT$"),
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        ) {
+            if !valid(out) {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, h);
+            }
+            if !valid(err) {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, h);
+            }
+        }
+    }
+}
+
+#[cfg(not(all(windows, not(debug_assertions))))]
+fn attach_parent_console() {}
+
 fn main() -> Result<()> {
+    attach_parent_console();
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .with_target(false)
